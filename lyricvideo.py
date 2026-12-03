@@ -13,6 +13,13 @@ import numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
 from multiprocessing import Pool
 
+# =====================  EDIT ME  =====================================================================
+# Title shown in the editor tab, the breadcrumb and the first code block.
+# You can also override it per render:   python lyricvideo.py ... --title "Any title you want"
+# Leave DEFAULT_TITLE = "" to use the [ti:] tag of the .lrc file instead.
+DEFAULT_TITLE = "Merry Christmas, Please don't call"
+# =====================================================================================================
+
 W, H, FPS, DT = 1080, 1920, 30, 1 / 30
 HERE = os.path.dirname(os.path.abspath(__file__))
 def find_font():
@@ -30,6 +37,30 @@ BG = (7, 9, 16)
 TITLE = 'december'; TITLE_FILE = 'december'; TITLE_TEXT = 'December'
 COL = dict(kw=(255, 92, 170), fn=(80, 225, 205), var=(120, 200, 255), str=(255, 184, 80),
            p=(214, 222, 238), cm=(255, 110, 160), op=(255, 92, 170), num=(190, 140, 255))
+
+_WARNED = set()
+def _warn(where, e):
+    """Print each distinct problem once instead of crashing the whole render."""
+    k = (where, type(e).__name__, str(e)[:60])
+    if k not in _WARNED:
+        _WARNED.add(k); print(f'  [warn] {where}: {type(e).__name__}: {e}', flush=True)
+
+def fin(v, default=0.0):
+    """float(v) if it is a finite number, else default (guards NaN / inf)."""
+    try:
+        v = float(v)
+        return v if math.isfinite(v) else default
+    except Exception:
+        return default
+
+def clean_track(a, default=0.0):
+    """Replace NaN/inf by the previous good value so the camera never jumps or breaks."""
+    a = np.asarray(a, dtype=np.float64).copy()
+    last = default
+    for i in range(len(a)):
+        if math.isfinite(a[i]): last = a[i]
+        else: a[i] = last
+    return a
 
 def ensure_ffmpeg():
     """Make ffmpeg findable even when the terminal's PATH is stale (Windows)."""
@@ -178,7 +209,7 @@ def audio_env(path, start, dur, N):
         return np.clip(0.45 + 0.35 * np.maximum(0, np.sin(2 * np.pi * t * 2)) ** 4, 0, 1)
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', str(start), '-t', str(dur), '-i', path, '-ac', '1', '-ar', '8000', '-f', 'f32le', '-'],
                          capture_output=True).stdout
-    a = np.frombuffer(raw, dtype=np.float32)
+    a = np.nan_to_num(np.frombuffer(raw, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     spf = 8000 // FPS
     n = min(N, len(a) // spf)
     r = np.sqrt((a[:n * spf].reshape(n, spf) ** 2).mean(1)) if n else np.zeros(1)
@@ -188,7 +219,7 @@ def audio_env(path, start, dur, N):
     for i in range(N):                       # fast attack / slow release
         s = r[i] if r[i] > s else s + (r[i] - s) * 0.12
         out[i] = s
-    return np.clip(out, 0, 1.2)
+    return np.clip(np.nan_to_num(out, nan=0.4, posinf=1.2, neginf=0.0), 0, 1.2)
 
 def build_tracks(doc, N, env, D):
     starts = [L.t - 0.30 for L in doc[NH:]]
@@ -200,21 +231,21 @@ def build_tracks(doc, N, env, D):
         a = NH + k if k >= 0 else NH - 1
         L = doc[a]
         _, np_, c, _, _ = line_state(L, t + 0.30)          # look ahead: camera leads the cursor
-        cur_x = X0 + (np_ + c) * CW
+        cur_x = fin(X0 + (np_ + c) * CW, X0)
         ly = TOP + a * LH + LH / 2
         ty = ly + 77
         tl = L.t if (L.t is not None) else -99
         bump = 0.05 * math.exp(-max(0, t - tl) / 0.7)
         z = (1.07 + 0.07 * math.sin(2 * math.pi * t / 17 + 0.5)) * (0.84 + 0.16 * ease(t / 2.2))
-        z += bump + 0.03 * (env[f] - 0.4) + 0.09 * ease((t - (D - 3.5)) / 3.5)
-        z = min(1.45, max(0.75, z))
+        z += bump + 0.03 * (fin(env[f], 0.4) - 0.4) + 0.09 * ease((t - (D - 3.5)) / 3.5)
+        z = min(1.45, max(0.75, fin(z, 1.07)))
         # leftmost camera position that still shows the start of the line (accounts for zoom + warp overscan)
         min_cx = 20 + 540.0 / (z * 1.10) * 1.12
         tx = max(min_cx, cur_x - 0.40 * 540.0 / (z * 1.10))   # cursor sits at most ~70% across
         if sx is None: sx, sy, sf = tx, ty, ly; top_cy = min(1000.0, ty)
         kk = lambda tau: 1 - math.exp(-DT / tau)
         sx += (tx - sx) * kk(0.12); sy += (ty - sy) * kk(0.35); sf += (ly - sf) * kk(0.10)
-        sx = max(sx, min_cx)
+        sx = max(fin(sx, min_cx), min_cx)
         tr['cx'][f] = sx
         tr['cy'][f] = top_cy + (sy - top_cy) * ease(t / 2.0)
         tr['z'][f] = z
@@ -224,6 +255,9 @@ def build_tracks(doc, N, env, D):
         tidx = 3 + (NH - 7) / 2.0
         title_y = TOP + tidx * LH + LH / 2
         tr['fy'][f] = title_y + (sf - title_y) * ease((t - 0.2) / 1.0); tr['act'][f] = a
+    dflt = dict(cx=LW / 2, cy=1000.0, z=1.07, yaw=0.0, roll=0.0, pitch=0.0, fy=H / 2, act=NH)
+    for k in tr: tr[k] = clean_track(tr[k], dflt[k])
+    tr['act'] = np.clip(tr['act'], 0, len(doc) - 1)
     return tr
 
 # ------------------------------------------------------------------- rendering
@@ -232,14 +266,31 @@ FSM = ImageFont.truetype(FONT_B, 34)
 CW = FONT.getlength("M")
 BGA = np.array(BG, np.float32)
 
-def mixc(c, b): return tuple(int(c[i] * b + BG[i] * (1 - b)) for i in range(3))
+def mixc(c, b):
+    b = min(1.0, max(0.0, fin(b, 1.0)))
+    return tuple(int(c[i] * b + BG[i] * (1 - b)) for i in range(3))
+
+def put_text(d, x, base, s, fill):
+    """Draw s at (x, base) - only the characters that are actually inside the layer, and never raises.
+    (The font is monospaced, so skipping off-screen characters does not move the visible ones.)"""
+    try:
+        x, base = fin(x, None), fin(base, None)
+        if x is None or base is None or not s: return
+        if base < -2 * LH or base > LAYH + 2 * LH: return
+        k0 = max(0, int(math.floor(-x / CW)) - 1)
+        k1 = min(len(s), int(math.ceil((LW - x) / CW)) + 2)
+        if k1 <= k0: return
+        d.text((x + k0 * CW, base), s[k0:k1], font=FONT, fill=fill, anchor='ls')
+    except Exception as e:
+        _warn('text', e)
 
 def draw_tokens(d, toks, x, base, nchars, b):
     n = 0
+    nchars = int(fin(nchars, 0))
     for s, ck in toks:
         if n >= nchars: break
         s = s[:nchars - n]
-        d.text((x + n * CW, base), s, font=FONT, fill=mixc(COL[ck], b), anchor='ls')
+        put_text(d, x + n * CW, base, s, mixc(COL[ck], b))
         n += len(s)
 
 def draw_chrome(d, ox, oy):
@@ -255,10 +306,14 @@ def draw_chrome(d, ox, oy):
     d.text((30 - ox, 133 - oy), f'src  ›  {TITLE_FILE}.ts  ›  {TITLE}()', font=FSM, fill=(110, 122, 148), anchor='lm')
 
 def draw_layer(doc, t, camx, camy, act):
+    camx, camy = fin(camx, LW / 2), fin(camy, 1000.0)
+    act = int(min(max(fin(act, NH), 0), len(doc) - 1))
     ox, oy = camx - LW / 2, camy - LAYH / 2
     img = Image.new('RGB', (LW, LAYH), BG)
     d = ImageDraw.Draw(img)
-    if oy < 260: draw_chrome(d, ox, oy)
+    if oy < 260:
+        try: draw_chrome(d, ox, oy)
+        except Exception as e: _warn('chrome', e)
     cursor = None
     for i, L in enumerate(doc):
         y = TOP + i * LH
@@ -275,7 +330,7 @@ def draw_layer(doc, t, camx, camy, act):
         draw_tokens(d, L.prefix, x, base, np_, b)
         if np_ >= P:
             if c:
-                d.text((x + P * CW, base), L.text[:c], font=FONT, fill=mixc(COL[L.ck], b), anchor='ls')
+                put_text(d, x + P * CW, base, L.text[:c], mixc(COL[L.ck], b))
             if suf and L.suffix:
                 draw_tokens(d, L.suffix, x + (P + c) * CW, base, 999, b)
             if L.sq and c >= len(L.text) and L.text:
@@ -285,7 +340,7 @@ def draw_layer(doc, t, camx, camy, act):
         if dist == 0: cursor = (x + (np_ + c) * CW, base, typing or np_ < P)
     if cursor:
         cxp, base, typing = cursor
-        if typing or (t * 1000) % 1060 < 560:
+        if math.isfinite(cxp) and (typing or (t * 1000) % 1060 < 560):
             d.rectangle([cxp + 2, base - FS * 0.86, cxp + 11, base + FS * 0.22], fill=(205, 232, 255))
     return np.asarray(img)
 
@@ -300,8 +355,11 @@ def sstep(e0, e1, x): x = np.clip((x - e0) / (e1 - e0), 0, 1); return x * x * (3
 
 def render_frame(f, doc, tr, env, D):
     t = f * DT
-    z, yaw, roll, pitch = tr['z'][f], tr['yaw'][f], tr['roll'][f], tr['pitch'][f]
-    layer = draw_layer(doc, t, tr['cx'][f], tr['cy'][f], int(tr['act'][f]))
+    z = min(1.45, max(0.75, fin(tr['z'][f], 1.07)))
+    yaw, roll, pitch = fin(tr['yaw'][f]), fin(tr['roll'][f]), fin(tr['pitch'][f])
+    cam_x, cam_y = fin(tr['cx'][f], LW / 2), fin(tr['cy'][f], 1000.0)
+    env = np.nan_to_num(np.asarray(env, dtype=np.float64), nan=0.4, posinf=1.2, neginf=0.0)   # no NaN into the glow maths
+    layer = draw_layer(doc, t, cam_x, cam_y, int(fin(tr['act'][f], NH)))
     sh = (3 * math.sin(t * 7.3) + 2 * math.sin(t * 13.1), 3 * math.sin(t * 5.9 + 1) + 2 * math.sin(t * 11.3))
     src = np.float32([[LW / 2 + s * 540 / z, LAYH / 2 + u * 960 / z] for s, u in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
     ty_ = yaw * H; px = pitch * W
@@ -310,7 +368,7 @@ def render_frame(f, doc, tr, env, D):
     dst = ctr + ((dst - ctr) @ np.float32([[c, s_], [-s_, c]])) * 1.10 + np.float32(sh)
     img = cv2.warpPerspective(layer, cv2.getPerspectiveTransform(src, dst), (W, H), flags=cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_CONSTANT, borderValue=BG)
-    fy = H / 2 + (tr['fy'][f] - tr['cy'][f]) * z * 1.10 + 0.0
+    fy = fin(H / 2 + (fin(tr['fy'][f], H / 2) - cam_y) * z * 1.10, H / 2)
     # depth of field
     half = cv2.resize(img, (W // 2, H // 2), interpolation=cv2.INTER_AREA)
     b1 = cv2.GaussianBlur(half, (0, 0), 3.5).astype(np.float32); b2 = cv2.GaussianBlur(half, (0, 0), 10).astype(np.float32)
@@ -340,19 +398,36 @@ def render_frame(f, doc, tr, env, D):
     out += np.random.default_rng(f).standard_normal((H, W, 1), dtype=np.float32) * 2.2
     fade = min(1.0, t / 0.5) * min(1.0, (D - t) / 0.8)
     out *= fade
+    out = np.nan_to_num(out, nan=0.0, posinf=255.0, neginf=0.0)
     return cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
 # ------------------------------------------------------------------- driver
 G = {}
 def work(job):
+    import traceback
     cv2.setNumThreads(1)
     path, f0, f1 = job
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-',
                           '-c:v', 'libx264', '-preset', 'medium', '-crf', '15', '-pix_fmt', 'yuv420p', '-g', '30', '-threads', '1', path + '.tmp.mp4'],
                          stdin=subprocess.PIPE)
+    last, bad = None, 0
     for f in range(f0, f1):
-        p.stdin.write(render_frame(f, G['doc'], G['tr'], G['env'], G['D']).tobytes())
-    p.stdin.close(); p.wait(); os.replace(path + '.tmp.mp4', path)
+        try:
+            last = render_frame(f, G['doc'], G['tr'], G['env'], G['D']).tobytes()
+        except Exception:
+            bad += 1                         # never abort the whole video because of one frame
+            if bad <= 2:
+                print(f'  [warn] frame {f} ({f / FPS:.2f}s) failed - repeating the previous frame. Reason:', flush=True)
+                traceback.print_exc()
+            if last is None: last = np.full((H, W, 3), BG[::-1], np.uint8).tobytes()
+        try:
+            p.stdin.write(last)
+        except (BrokenPipeError, OSError):
+            raise RuntimeError('ffmpeg stopped unexpectedly while encoding (see the ffmpeg message above).')
+    p.stdin.close(); rc = p.wait()
+    if rc != 0: raise RuntimeError(f'ffmpeg exited with code {rc} while writing {path}')
+    os.replace(path + '.tmp.mp4', path)
+    if bad: print(f'  [warn] {bad} frame(s) in this piece used the fallback.', flush=True)
     return path
 
 def parse_time(s):
@@ -364,7 +439,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('lrc', nargs='?', default='lyrics.lrc'); ap.add_argument('--audio', default='song.mp3'); ap.add_argument('--start', default='1:29'); ap.add_argument('--end', default='2:25')
     ap.add_argument('-o', '--out', default=None); ap.add_argument('--work', default=None)
-    ap.add_argument('--title', default=None, help='name shown in the editor tab (default: [ti:] tag in LRC, else audio file name)')
+    ap.add_argument('--title', default=None, help='title shown in the editor tab / code (default: DEFAULT_TITLE at the top of this file, else [ti:] tag in the LRC, else audio file name)')
     ap.add_argument('--context', type=int, default=3, help='earlier lyric lines shown above the start (dimmed)')
     ap.add_argument('--from', dest='frm', type=float, default=0.0, help='render only from this second of the output (preview)')
     ap.add_argument('--len', type=float, default=None, help='render only this many seconds (preview)')
@@ -382,7 +457,7 @@ if __name__ == '__main__':
         r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', a.audio], capture_output=True, text=True)
         a.start, a.end = '0', r.stdout.strip()
     import hashlib
-    title = a.title
+    title = a.title or DEFAULT_TITLE
     if not title:
         mt = re.search(r'^\s*\[ti:\s*(.+?)\s*\]', open(a.lrc, encoding='utf-8-sig').read(), re.M | re.I)
         title = mt.group(1) if mt else (os.path.splitext(os.path.basename(a.audio))[0] if a.audio else 'song')
