@@ -199,7 +199,7 @@ def build_tracks(doc, N, env, D):
         k = bisect.bisect_right(starts, t) - 1
         a = NH + k if k >= 0 else NH - 1
         L = doc[a]
-        _, np_, c, _, _ = line_state(L, t)
+        _, np_, c, _, _ = line_state(L, t + 0.30)          # look ahead: camera leads the cursor
         cur_x = X0 + (np_ + c) * CW
         ly = TOP + a * LH + LH / 2
         ty = ly + 77
@@ -210,10 +210,10 @@ def build_tracks(doc, N, env, D):
         z = min(1.45, max(0.75, z))
         # leftmost camera position that still shows the start of the line (accounts for zoom + warp overscan)
         min_cx = 20 + 540.0 / (z * 1.10) * 1.12
-        tx = max(min_cx, cur_x - 0.60 * 540.0 / (z * 1.10))   # cursor may sit up to ~80% across before the camera pans
+        tx = max(min_cx, cur_x - 0.40 * 540.0 / (z * 1.10))   # cursor sits at most ~70% across
         if sx is None: sx, sy, sf = tx, ty, ly; top_cy = min(1000.0, ty)
         kk = lambda tau: 1 - math.exp(-DT / tau)
-        sx += (tx - sx) * kk(0.22); sy += (ty - sy) * kk(0.35); sf += (ly - sf) * kk(0.10)
+        sx += (tx - sx) * kk(0.12); sy += (ty - sy) * kk(0.35); sf += (ly - sf) * kk(0.10)
         sx = max(sx, min_cx)
         tr['cx'][f] = sx
         tr['cy'][f] = top_cy + (sy - top_cy) * ease(t / 2.0)
@@ -369,6 +369,7 @@ if __name__ == '__main__':
     ap.add_argument('--from', dest='frm', type=float, default=0.0, help='render only from this second of the output (preview)')
     ap.add_argument('--len', type=float, default=None, help='render only this many seconds (preview)')
     ap.add_argument('--chunk', type=int, default=90)
+    ap.add_argument('--size', type=int, default=None, help='code text size in px (default 72; smaller shows more of each line)')
     ap.add_argument('--full', action='store_true', help='render the whole song (start 0, end = audio length)')
     a = ap.parse_args()
     import shutil
@@ -401,7 +402,9 @@ if __name__ == '__main__':
     if a.end: end = parse_time(a.end)
     else: end = start + 56
     D = end - start; N = int(round(D * FPS))
-    key = hashlib.md5(open(a.lrc, 'rb').read() + open(__file__, 'rb').read() + f'{title}{start}{end}'.encode()).hexdigest()
+    if a.size:
+        FS = a.size; LH = int(FS * 1.67); FONT = ImageFont.truetype(FONT_B, FS); CW = FONT.getlength("M")
+    key = hashlib.md5(open(a.lrc, 'rb').read() + open(__file__, 'rb').read() + f'{title}{start}{end}{FS}'.encode()).hexdigest()
     if not a.work: a.work = os.path.join(HERE, 'render_video')
     print('title:', title, '| output:', a.out)
     kf = os.path.join(a.work, 'key.txt')
