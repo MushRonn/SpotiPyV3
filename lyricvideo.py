@@ -27,7 +27,7 @@ FONT_B = find_font()
 FS, LH, TOP, X0 = 72, 120, 240, 70
 LW, LAYH = 1500, 2500
 BG = (7, 9, 16)
-TITLE = 'december'; TITLE_FILE = 'december'
+TITLE = 'december'; TITLE_FILE = 'december'; TITLE_TEXT = 'December'
 COL = dict(kw=(255, 92, 170), fn=(80, 225, 205), var=(120, 200, 255), str=(255, 184, 80),
            p=(214, 222, 238), cm=(255, 110, 160), op=(255, 92, 170), num=(190, 140, 255))
 
@@ -108,6 +108,13 @@ HEADER = [
     [('async', 'kw'), (' ', 'p'), ('function', 'kw'), (' ', 'p'), ('@T', 'fn'), ('()', 'p'), (' ', 'p'), ('{', 'p')],
 ]
 NH = len(HEADER)
+def make_header():
+    import textwrap
+    h = [HEADER[0], [], [('const', 'kw'), (' ', 'p'), ('title', 'var'), (' ', 'p'), ('=', 'op'), (' ', 'p'), ('[', 'p')]]
+    for part in textwrap.wrap(TITLE_TEXT.replace('"', "'"), 18) or [TITLE_TEXT]:
+        h.append([('  ', 'p'), ('"' + part + '"', 'str'), (',', 'p')])
+    h += [[('];', 'p')], [], HEADER[2]]
+    return h
 
 class Line: pass
 def sub(toks): return [(x.replace('@T', TITLE), ck) for x, ck in toks]
@@ -214,7 +221,9 @@ def build_tracks(doc, N, env, D):
         tr['yaw'][f] = 0.05 * math.sin(2 * math.pi * t / 11) + 0.02
         tr['roll'][f] = 0.04 * math.sin(2 * math.pi * t / 13 + 1)
         tr['pitch'][f] = 0.03 * math.sin(2 * math.pi * t / 9 + 2)
-        tr['fy'][f] = sf; tr['act'][f] = a
+        tidx = 3 + (NH - 7) / 2.0
+        title_y = TOP + tidx * LH + LH / 2
+        tr['fy'][f] = title_y + (sf - title_y) * ease((t - 0.2) / 1.0); tr['act'][f] = a
     return tr
 
 # ------------------------------------------------------------------- rendering
@@ -258,6 +267,7 @@ def draw_layer(doc, t, camx, camy, act):
         if not ex or i > act: continue
         dist = act - i
         b = 1.0 if dist == 0 else max(0.30, 0.66 - 0.12 * (dist - 1))
+        if i < NH: b = max(b, 1.0 - 0.7 * ease((t - 0.4) / 1.4))   # title block bright at the start
         ly = y - oy; base = ly + LH * 0.72; x = X0 - ox
         if dist == 0:
             d.rectangle([-6000, ly, 9000, ly + LH], fill=(17, 20, 33))
@@ -375,6 +385,7 @@ if __name__ == '__main__':
     if not title:
         mt = re.search(r'^\s*\[ti:\s*(.+?)\s*\]', open(a.lrc, encoding='utf-8-sig').read(), re.M | re.I)
         title = mt.group(1) if mt else (os.path.splitext(os.path.basename(a.audio))[0] if a.audio else 'song')
+    raw_title = title
     words = re.findall(r'[a-z0-9]+', re.sub(r"['\u2019]", '', title.lower())) or ['song']
     fname = '_'.join(words)[:40].strip('_')
     ident = words[0][:14]
@@ -383,6 +394,8 @@ if __name__ == '__main__':
         ident += w.capitalize()
     if ident[0].isdigit(): ident = '_' + ident
     TITLE, TITLE_FILE, title = ident, fname, fname
+    TITLE_TEXT = raw_title
+    HEADER[:] = make_header(); NH = len(HEADER)
     if not a.out: a.out = f"{title}_{'full' if a.full else 'code'}.mp4"
     start = parse_time(a.start)
     if a.end: end = parse_time(a.end)
