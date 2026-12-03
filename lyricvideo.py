@@ -388,11 +388,14 @@ if __name__ == '__main__':
     if a.end: end = parse_time(a.end)
     else: end = start + 56
     D = end - start; N = int(round(D * FPS))
-    if not a.work:
-        key = hashlib.md5(open(a.lrc, 'rb').read() + open(__file__, 'rb').read() + f'{title}{start}{end}'.encode()).hexdigest()[:8]
-        a.work = os.path.join(HERE, 'work_' + key)
+    key = hashlib.md5(open(a.lrc, 'rb').read() + open(__file__, 'rb').read() + f'{title}{start}{end}'.encode()).hexdigest()
+    if not a.work: a.work = os.path.join(HERE, 'render_video')
     print('title:', title, '| output:', a.out)
+    kf = os.path.join(a.work, 'key.txt')
+    if os.path.isdir(a.work) and (not os.path.exists(kf) or open(kf).read() != key):
+        shutil.rmtree(a.work, ignore_errors=True)       # settings changed -> old pieces are stale
     os.makedirs(a.work, exist_ok=True)
+    open(kf, 'w').write(key)
     lrc = parse_lrc(a.lrc)
     doc = build_doc(lrc, start, D, a.context)
     env = audio_env(a.audio, start, D, N)
